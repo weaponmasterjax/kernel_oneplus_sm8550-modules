@@ -902,8 +902,12 @@ static int oplus_adfr_panel_cmd_set_nolock(void *dsi_panel, enum dsi_cmd_set_typ
 		goto error;
 	}
 
-	if (!oplus_adfr_dry_run_is_enabled(p_oplus_adfr_params)) {
-		if (oplus_adfr_high_precision_switch_is_enabled(p_oplus_adfr_params)) {
+	if (!(oplus_adfr_dry_run_is_enabled(p_oplus_adfr_params)
+			|| (p_oplus_adfr_params->disable_min_fps_pending
+				&& OPLUS_ADFR_GET_DRY_RUN_CONFIG(p_oplus_adfr_params->config)))) {
+		if (oplus_adfr_high_precision_switch_is_enabled(p_oplus_adfr_params)
+				|| (p_oplus_adfr_params->disable_min_fps_pending
+					&& ADFR_GET_HIGH_PRECISION_SWITCH_CONFIG(p_oplus_adfr_params->config))) {
 			oplus_adfr_panel_cmd_switch(panel, &type);
 		}
 		OPLUS_ADFR_TRACE_BEGIN("dsi_panel_tx_cmd_set");
@@ -1446,7 +1450,7 @@ static int oplus_adfr_auto_mode_update(void *dsi_display, unsigned int auto_mode
 }
 
 /* prevent the wrong min fps setting */
-static int oplus_adfr_min_fps_check(void *dsi_panel, unsigned int min_fps)
+static int oplus_adfr_min_fps_check(void *dsi_panel, unsigned int min_fps, bool check_supported)
 {
 	unsigned char min_fps_mapping_table_count = 0;
 	unsigned int refresh_rate = 120;
@@ -1475,7 +1479,7 @@ static int oplus_adfr_min_fps_check(void *dsi_panel, unsigned int min_fps)
 		return -EINVAL;
 	}
 
-	if (!oplus_adfr_is_supported(p_oplus_adfr_params)) {
+	if (check_supported && !oplus_adfr_is_supported(p_oplus_adfr_params)) {
 		ADFR_DEBUG("adfr is not supported\n");
 		return 0;
 	}
@@ -1522,7 +1526,7 @@ static int oplus_adfr_min_fps_check(void *dsi_panel, unsigned int min_fps)
 	return min_fps;
 }
 
-static int oplus_adfr_min_fps_update(void *dsi_display, unsigned int min_fps)
+static int __oplus_adfr_min_fps_update(void *dsi_display, unsigned int min_fps, bool check_supported)
 {
 	int rc = 0;
 	unsigned int i = 0;
@@ -1550,7 +1554,7 @@ static int oplus_adfr_min_fps_update(void *dsi_display, unsigned int min_fps)
 		return -EINVAL;
 	}
 
-	if (!oplus_adfr_is_supported(p_oplus_adfr_params)) {
+	if (check_supported && !oplus_adfr_is_supported(p_oplus_adfr_params)) {
 		ADFR_DEBUG("adfr is not supported\n");
 		return 0;
 	}
@@ -1565,7 +1569,7 @@ static int oplus_adfr_min_fps_update(void *dsi_display, unsigned int min_fps)
 	priv_info = display->panel->cur_mode->priv_info;
 
 	/* check minfps */
-	min_fps = oplus_adfr_min_fps_check(display->panel, min_fps);
+	min_fps = oplus_adfr_min_fps_check(display->panel, min_fps, check_supported);
 	if (min_fps <= 0) {
 		rc = min_fps;
 		ADFR_ERR("failed to check min fps, rc=%d\n", rc);
@@ -1607,6 +1611,11 @@ end:
 	ADFR_DEBUG("end\n");
 
 	return rc;
+}
+
+static int oplus_adfr_min_fps_update(void *dsi_display, unsigned int min_fps)
+{
+	return __oplus_adfr_min_fps_update(dsi_display, min_fps, true);
 }
 
 /*
@@ -1833,6 +1842,62 @@ int oplus_adfr_sa_mode_restore(void *dsi_display)
 	return rc;
 }
 
+static int oplus_adfr_sa_restore_on_disable(struct dsi_display *display,
+	struct oplus_adfr_params *p_oplus_adfr_params)
+{
+	int rc = 0;
+	unsigned int h_skew = STANDARD_ADFR;
+	unsigned int refresh_rate = 0;
+
+	smp_rmb();
+	if (!p_oplus_adfr_params->disable_min_fps_pending) {
+		ADFR_DEBUG("adfr is not supported\n");
+		return 0;
+	}
+
+	if (!display->panel->cur_mode) {
+		ADFR_ERR("invalid cur_mode param\n");
+		return -EINVAL;
+	}
+
+	if (display->panel->power_mode != SDE_MODE_DPMS_ON) {
+		ADFR_DEBUG("defer restoring min fps on adfr disable when power mode is %u\n",
+				display->panel->power_mode);
+		return 0;
+	}
+
+	h_skew = display->panel->cur_mode->timing.h_skew;
+	if ((h_skew != STANDARD_ADFR) && (h_skew != STANDARD_MFR)) {
+		p_oplus_adfr_params->disable_min_fps_pending = false;
+		ADFR_DEBUG("should not restore min fps in oa mode\n");
+		return 0;
+	}
+
+	if (oplus_adfr_hbm_is_active(display->panel)) {
+		ADFR_DEBUG("min fps restore on adfr disable is deferred while hbm is active\n");
+		return 0;
+	}
+
+	if (oplus_adfr_iris_busy(p_oplus_adfr_params)) {
+		ADFR_DEBUG("min fps restore on adfr disable is deferred while the iris chip is settling or in frc\n");
+		return 0;
+	}
+
+	OPLUS_ADFR_TRACE_BEGIN("oplus_adfr_sa_handle");
+
+	refresh_rate = display->panel->cur_mode->timing.refresh_rate;
+	ADFR_INFO("restore min fps %u after adfr disable\n", refresh_rate);
+	rc = __oplus_adfr_min_fps_update(display, refresh_rate, false);
+	if (rc) {
+		ADFR_ERR("failed to restore min fps on adfr disable, rc=%d\n", rc);
+	}
+	p_oplus_adfr_params->disable_min_fps_pending = false;
+
+	OPLUS_ADFR_TRACE_END("oplus_adfr_sa_handle");
+
+	return rc;
+}
+
 int oplus_adfr_sa_handle(void *sde_encoder_virt)
 {
 	int rc = 0;
@@ -1880,8 +1945,7 @@ int oplus_adfr_sa_handle(void *sde_encoder_virt)
 	}
 
 	if (!oplus_adfr_is_supported(p_oplus_adfr_params)) {
-		ADFR_DEBUG("adfr is not supported\n");
-		return 0;
+		return oplus_adfr_sa_restore_on_disable(display, p_oplus_adfr_params);
 	}
 
 	if (!display->panel->cur_mode) {
@@ -1993,6 +2057,16 @@ int oplus_adfr_status_reset(void *dsi_panel)
 	}
 
 	if (!oplus_adfr_is_supported(p_oplus_adfr_params)) {
+#if defined(CONFIG_PXLW_IRIS)
+		if (p_oplus_adfr_params->disable_min_fps_pending
+				&& iris_is_chip_supported()
+				&& iris_is_pt_mode(panel)) {
+			p_oplus_adfr_params->iris_pt_settle_until =
+					jiffies + msecs_to_jiffies(OPLUS_ADFR_IRIS_PT_SETTLE_MS);
+			ADFR_INFO("iris pt: deferred disable min fps restore held %ums after timing switch\n",
+					OPLUS_ADFR_IRIS_PT_SETTLE_MS);
+		}
+#endif /* CONFIG_PXLW_IRIS */
 		ADFR_DEBUG("adfr is not supported\n");
 		return 0;
 	}
@@ -5696,9 +5770,12 @@ end:
 }
 /* -------------------- node -------------------- */
 /* adfr_config */
+static DEFINE_MUTEX(oplus_adfr_config_lock);
+
 ssize_t oplus_adfr_set_config_attr(struct kobject *obj,
 	struct kobj_attribute *attr, const char *buf, size_t count)
 {
+	int rc = 0;
 	unsigned int config = 0;
 	struct dsi_display *display = oplus_display_get_current_display();
 	struct oplus_adfr_params *p_oplus_adfr_params = NULL;
@@ -5725,7 +5802,13 @@ ssize_t oplus_adfr_set_config_attr(struct kobject *obj,
 
 	OPLUS_ADFR_TRACE_BEGIN("oplus_adfr_set_adfr_config_attr");
 
-	sscanf(buf, "%x", &config);
+	if (sscanf(buf, "%x", &config) != 1) {
+		ADFR_ERR("invalid adfr config input\n");
+		OPLUS_ADFR_TRACE_END("oplus_adfr_set_adfr_config_attr");
+		return count;
+	}
+
+	mutex_lock(&oplus_adfr_config_lock);
 
 	/*
 	 apply global enable changes immediately, otherwise a toggle only takes
@@ -5738,8 +5821,11 @@ ssize_t oplus_adfr_set_config_attr(struct kobject *obj,
 		/*
 		 disabling: the ddic keeps the last programmed min fps, so restore
 		 the constant mode rate first while sending is still allowed; skip
-		 if hbm is active as min fps is already pinned at max until hbm off
+		 if hbm is active as min fps is already pinned at max until hbm off,
+		 and defer to sa_handle if the iris chip is currently busy
 		*/
+		p_oplus_adfr_params->disable_min_fps_pending = false;
+		p_oplus_adfr_params->idle_mode = OPLUS_ADFR_IDLE_OFF;
 		if (display->panel->cur_mode
 				&& ((display->panel->cur_mode->timing.h_skew == STANDARD_ADFR)
 					|| (display->panel->cur_mode->timing.h_skew == STANDARD_MFR))
@@ -5747,13 +5833,25 @@ ssize_t oplus_adfr_set_config_attr(struct kobject *obj,
 				&& !oplus_adfr_hbm_is_active(display->panel)) {
 			p_oplus_adfr_params->sa_min_fps = display->panel->cur_mode->timing.refresh_rate;
 			p_oplus_adfr_params->sa_min_fps_updated = false;
-			ADFR_INFO("restore min fps %u before adfr disable\n", p_oplus_adfr_params->sa_min_fps);
-			oplus_adfr_min_fps_update(display, p_oplus_adfr_params->sa_min_fps);
+			if (oplus_adfr_iris_busy(p_oplus_adfr_params)) {
+				p_oplus_adfr_params->disable_min_fps_pending = true;
+				ADFR_INFO("defer restoring min fps %u on adfr disable while iris is busy\n",
+						p_oplus_adfr_params->sa_min_fps);
+			} else {
+				ADFR_INFO("restore min fps %u before adfr disable\n", p_oplus_adfr_params->sa_min_fps);
+				rc = oplus_adfr_min_fps_update(display, p_oplus_adfr_params->sa_min_fps);
+				if (rc) {
+					ADFR_ERR("failed to restore min fps before adfr disable, rc=%d\n", rc);
+				}
+			}
 		}
+		smp_wmb();
 		p_oplus_adfr_params->config = config;
 	} else if (!oplus_adfr_is_supported(p_oplus_adfr_params)
 			&& OPLUS_ADFR_GET_GLOBAL_CONFIG(config)) {
 		/* enabling: arm the lowest min fps as panel enable/timing switch would */
+		p_oplus_adfr_params->disable_min_fps_pending = false;
+		smp_wmb();
 		p_oplus_adfr_params->config = config;
 		oplus_adfr_status_reset(display->panel);
 	} else {
@@ -5762,6 +5860,8 @@ ssize_t oplus_adfr_set_config_attr(struct kobject *obj,
 
 	ADFR_INFO("oplus_adfr_config:0x%x\n", p_oplus_adfr_params->config);
 	OPLUS_ADFR_TRACE_INT("oplus_adfr_config", p_oplus_adfr_params->config);
+
+	mutex_unlock(&oplus_adfr_config_lock);
 
 	OPLUS_ADFR_TRACE_END("oplus_adfr_set_adfr_config_attr");
 
@@ -5913,10 +6013,51 @@ ssize_t oplus_adfr_get_mux_vsync_switch_attr(struct kobject *obj,
 }
 
 /* test te */
+static DEFINE_MUTEX(oplus_adfr_test_te_lock);
+
+static int oplus_adfr_update_test_te_config(struct oplus_adfr_params *p_oplus_adfr_params,
+	unsigned int test_te_config)
+{
+	bool prev_enabled = false;
+	bool new_enabled = (test_te_config != OPLUS_ADFR_TEST_TE_DISABLE);
+	int test_te_irq = 0;
+
+	mutex_lock(&oplus_adfr_test_te_lock);
+
+	prev_enabled = (p_oplus_adfr_params->test_te.config != OPLUS_ADFR_TEST_TE_DISABLE);
+	if (prev_enabled != new_enabled) {
+		test_te_irq = gpio_to_irq(p_oplus_adfr_params->test_te.gpio);
+		if (test_te_irq < 0) {
+			ADFR_ERR("failed to get test te irq for gpio %d, rc=%d\n",
+					p_oplus_adfr_params->test_te.gpio, test_te_irq);
+			mutex_unlock(&oplus_adfr_test_te_lock);
+			return test_te_irq;
+		}
+	}
+
+	p_oplus_adfr_params->test_te.config = test_te_config;
+	ADFR_INFO("oplus_adfr_test_te_config:%u\n", p_oplus_adfr_params->test_te.config);
+	OPLUS_ADFR_TRACE_INT("oplus_adfr_test_te_config", p_oplus_adfr_params->test_te.config);
+
+	if (prev_enabled != new_enabled) {
+		if (new_enabled) {
+			enable_irq(test_te_irq);
+			ADFR_INFO("enable test te irq\n");
+		} else {
+			disable_irq(test_te_irq);
+			ADFR_INFO("disable test te irq\n");
+		}
+	}
+
+	mutex_unlock(&oplus_adfr_test_te_lock);
+
+	return 0;
+}
+
 int oplus_adfr_set_test_te(void *buf)
 {
+	int rc = 0;
 	unsigned int *test_te_config = buf;
-	unsigned int test_te_irq = 0;
 	struct dsi_display *display = oplus_display_get_current_display();
 	struct oplus_adfr_params *p_oplus_adfr_params = NULL;
 
@@ -5952,24 +6093,13 @@ int oplus_adfr_set_test_te(void *buf)
 
 	OPLUS_ADFR_TRACE_BEGIN("oplus_adfr_set_test_te");
 
-	p_oplus_adfr_params->test_te.config = *test_te_config;
-	ADFR_INFO("oplus_adfr_test_te_config:%u\n", p_oplus_adfr_params->test_te.config);
-	OPLUS_ADFR_TRACE_INT("oplus_adfr_test_te_config", p_oplus_adfr_params->test_te.config);
-
-	test_te_irq = gpio_to_irq(p_oplus_adfr_params->test_te.gpio);
-	if (p_oplus_adfr_params->test_te.config != OPLUS_ADFR_TEST_TE_DISABLE) {
-		enable_irq(test_te_irq);
-		ADFR_INFO("enable test te irq\n");
-	} else {
-		disable_irq(test_te_irq);
-		ADFR_INFO("disable test te irq\n");
-	}
+	rc = oplus_adfr_update_test_te_config(p_oplus_adfr_params, *test_te_config);
 
 	OPLUS_ADFR_TRACE_END("oplus_adfr_set_test_te");
 
 	ADFR_DEBUG("end\n");
 
-	return 0;
+	return rc;
 }
 
 int oplus_adfr_get_test_te(void *buf)
@@ -6030,7 +6160,6 @@ ssize_t oplus_adfr_set_test_te_attr(struct kobject *obj,
 	struct kobj_attribute *attr, const char *buf, size_t count)
 {
 	unsigned int test_te_config = OPLUS_ADFR_TEST_TE_DISABLE;
-	unsigned int test_te_irq = 0;
 	struct dsi_display *display = oplus_display_get_current_display();
 	struct oplus_adfr_params *p_oplus_adfr_params = NULL;
 
@@ -6066,20 +6195,13 @@ ssize_t oplus_adfr_set_test_te_attr(struct kobject *obj,
 
 	OPLUS_ADFR_TRACE_BEGIN("oplus_adfr_set_test_te_attr");
 
-	sscanf(buf, "%u", &test_te_config);
-
-	p_oplus_adfr_params->test_te.config = test_te_config;
-	ADFR_INFO("oplus_adfr_test_te_config:%u\n", p_oplus_adfr_params->test_te.config);
-	OPLUS_ADFR_TRACE_INT("oplus_adfr_test_te_config", p_oplus_adfr_params->test_te.config);
-
-	test_te_irq = gpio_to_irq(p_oplus_adfr_params->test_te.gpio);
-	if (p_oplus_adfr_params->test_te.config != OPLUS_ADFR_TEST_TE_DISABLE) {
-		enable_irq(test_te_irq);
-		ADFR_INFO("enable test te irq\n");
-	} else {
-		disable_irq(test_te_irq);
-		ADFR_INFO("disable test te irq\n");
+	if (sscanf(buf, "%u", &test_te_config) != 1) {
+		ADFR_ERR("invalid test te config input\n");
+		OPLUS_ADFR_TRACE_END("oplus_adfr_set_test_te_attr");
+		return count;
 	}
+
+	oplus_adfr_update_test_te_config(p_oplus_adfr_params, test_te_config);
 
 	OPLUS_ADFR_TRACE_END("oplus_adfr_set_test_te_attr");
 
