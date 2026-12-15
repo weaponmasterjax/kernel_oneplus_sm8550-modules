@@ -1036,7 +1036,8 @@ static int _iris_pt_remove_respond_hdr(char *ptr, int *offset)
 static int _iris_pt_read(struct dsi_panel_cmd_set *cmdset, uint8_t path)
 {
 	u32 i = 0;
-	u32 rlen = 0;
+	u32 rx_len = 0;
+	int rlen = 0;
 	u32 intstat = 0;
 	int retry_cnt, frame_interval;
 	u32 offset = 0;
@@ -1060,10 +1061,10 @@ static int _iris_pt_read(struct dsi_panel_cmd_set *cmdset, uint8_t path)
 	}
 
 	rbuf = (u8 *)cmdset->cmds[0].msg.rx_buf;
-	rlen = cmdset->cmds[0].msg.rx_len;
+	rx_len = cmdset->cmds[0].msg.rx_len;
 
-	if (!rbuf || rlen <= 0) {
-		IRIS_LOGE("%s(), rbuf: %p, rlen: %d", __func__, rbuf, rlen);
+	if (!rbuf || rx_len == 0) {
+		IRIS_LOGE("%s(), rbuf: %p, rx_len: %u", __func__, rbuf, rx_len);
 		return -EINVAL;
 	}
 
@@ -1087,21 +1088,38 @@ static int _iris_pt_read(struct dsi_panel_cmd_set *cmdset, uint8_t path)
 	}
 
 	if (intstat & IRIS_TX_READ_ERR_MASK) {
-		rc = -1;
+		rc = -EIO;
 		IRIS_LOGE("%s(), Tx read error 0x%x, rc: %d",
 				  __func__, intstat, rc);
 		return rc;
 	}
+
+	if (!(intstat & IRIS_TX_READ_RESPONSE_RECEIVED)) {
+		rc = -ETIMEDOUT;
+		IRIS_LOGE("%s(), Tx read timeout, intstat: 0x%x, rc: %d",
+				  __func__, intstat, rc);
+		return rc;
+	}
+
 	val.pld32 = iris_ocp_read(address, cmdset->state);
 
 	rlen = _iris_pt_remove_respond_hdr(val.p, &offset);
 	IRIS_LOGV("%s(), read len: %d", __func__, rlen);
 
 	if (rlen <= 0) {
-		rc = -1;
+		rc = -EIO;
 		IRIS_LOGE("%s(), failed to remove respond header, val: 0x%x, rlen: %d, rc: %d",
 				  __func__, val.pld32, rlen, rc);
 		return rc;
+	}
+
+	if (rlen > (int)rx_len) {
+		IRIS_LOGW("%s(), clamp read len %d to rx_len %u",
+				__func__, rlen, rx_len);
+		rlen = (int)rx_len;
+	} else if (rlen < (int)rx_len) {
+		IRIS_LOGW("%s(), short read: got %d, expected %u",
+				__func__, rlen, rx_len);
 	}
 
 	if (rlen <= 2) {
