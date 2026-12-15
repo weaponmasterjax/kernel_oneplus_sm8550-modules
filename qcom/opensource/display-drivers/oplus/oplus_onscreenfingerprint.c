@@ -1087,6 +1087,8 @@ int oplus_ofp_lhbm_pressed_icon_gamma_update(void *dsi_display)
 	unsigned char rx_buf_0[5] = {0};
 	unsigned char rx_buf_1[5] = {0};
 	unsigned char *tx_buf = NULL;
+	static const int gray_levels[5] = {173, 205, 226, 247, 255};
+	unsigned char tmp_extrapolated[5][6] = {0};
 	static unsigned char extrapolated_value[5][6] = {0};
 	int rc = 0;
 	int rgb_data_0[3] = {0};
@@ -1173,85 +1175,36 @@ int oplus_ofp_lhbm_pressed_icon_gamma_update(void *dsi_display)
 		rgb_data_1[1] = ((rx_buf_1[1] & 0xF0) << 4) | rx_buf_1[3];
 		rgb_data_1[2] = ((rx_buf_1[1] & 0x0F) << 8) | rx_buf_1[4];
 
-		rgb_data_2[0] = (173 * 110 - 24700) * (rgb_data_1[0] - rgb_data_0[0]) / 800 + rgb_data_0[0];
-		rgb_data_2[1] = (173 * 110 - 24700) * (rgb_data_1[1] - rgb_data_0[1]) / 800 + rgb_data_0[1];
-		rgb_data_2[2] = (173 * 110 - 24700) * (rgb_data_1[2] - rgb_data_0[2]) / 800 + rgb_data_0[2];
-		extrapolated_value[0][0] = 0x93;
-		extrapolated_value[0][1] = rgb_data_2[0] >> 8;
-		extrapolated_value[0][2] = ((rgb_data_2[1] & 0xF00) >> 4) | ((rgb_data_2[2] & 0xF00) >> 8);
-		extrapolated_value[0][3] = rgb_data_2[0] & 0xFF;
-		extrapolated_value[0][4] = rgb_data_2[1] & 0xFF;
-		extrapolated_value[0][5] = rgb_data_2[2] & 0xFF;
-		if (!extrapolated_value[0][1] && !extrapolated_value[0][2] && !extrapolated_value[0][3]
-				&& !extrapolated_value[0][4] && !extrapolated_value[0][5]) {
-			OFP_ERR("the extrapolated_value[0] are incorrect\n");
-			rc = -EINVAL;
-			goto error;
+		for (j = 0; j < 3; j++) {
+			if (rgb_data_0[j] <= 0 || rgb_data_0[j] > 0xFFF ||
+					rgb_data_1[j] <= 0 || rgb_data_1[j] > 0xFFF) {
+				OFP_ERR("invalid lhbm gamma OTP channel %u: reg96=0x%03X, reg97=0x%03X\n",
+						j, rgb_data_0[j], rgb_data_1[j]);
+				rc = -EINVAL;
+				goto error;
+			}
 		}
 
-		rgb_data_2[0] = (205 * 110 - 24700) * (rgb_data_1[0] - rgb_data_0[0]) / 800 + rgb_data_0[0];
-		rgb_data_2[1] = (205 * 110 - 24700) * (rgb_data_1[1] - rgb_data_0[1]) / 800 + rgb_data_0[1];
-		rgb_data_2[2] = (205 * 110 - 24700) * (rgb_data_1[2] - rgb_data_0[2]) / 800 + rgb_data_0[2];
-		extrapolated_value[1][0] = 0x94;
-		extrapolated_value[1][1] = rgb_data_2[0] >> 8;
-		extrapolated_value[1][2] = ((rgb_data_2[1] & 0xF00) >> 4) | ((rgb_data_2[2] & 0xF00) >> 8);
-		extrapolated_value[1][3] = rgb_data_2[0] & 0xFF;
-		extrapolated_value[1][4] = rgb_data_2[1] & 0xFF;
-		extrapolated_value[1][5] = rgb_data_2[2] & 0xFF;
-		if (!extrapolated_value[1][1] && !extrapolated_value[1][2] && !extrapolated_value[1][3]
-				&& !extrapolated_value[1][4] && !extrapolated_value[1][5]) {
-			OFP_ERR("the extrapolated_value[1] are incorrect\n");
-			rc = -EINVAL;
-			goto error;
+		for (i = 0; i < 5; i++) {
+			for (j = 0; j < 3; j++) {
+				rgb_data_2[j] = (gray_levels[i] * 110 - 24700) *
+						(rgb_data_1[j] - rgb_data_0[j]) / 800 + rgb_data_0[j];
+				if (rgb_data_2[j] <= 0 || rgb_data_2[j] > 0xFFF) {
+					OFP_ERR("extrapolated_value[%u] channel %u out of range: %d\n",
+							i, j, rgb_data_2[j]);
+					rc = -EINVAL;
+					goto error;
+				}
+			}
+			tmp_extrapolated[i][0] = 0x93 + i;
+			tmp_extrapolated[i][1] = rgb_data_2[0] >> 8;
+			tmp_extrapolated[i][2] = ((rgb_data_2[1] & 0xF00) >> 4) | ((rgb_data_2[2] & 0xF00) >> 8);
+			tmp_extrapolated[i][3] = rgb_data_2[0] & 0xFF;
+			tmp_extrapolated[i][4] = rgb_data_2[1] & 0xFF;
+			tmp_extrapolated[i][5] = rgb_data_2[2] & 0xFF;
 		}
 
-		rgb_data_2[0] = (226 * 110 - 24700) * (rgb_data_1[0] - rgb_data_0[0]) / 800 + rgb_data_0[0];
-		rgb_data_2[1] = (226 * 110 - 24700) * (rgb_data_1[1] - rgb_data_0[1]) / 800 + rgb_data_0[1];
-		rgb_data_2[2] = (226 * 110 - 24700) * (rgb_data_1[2] - rgb_data_0[2]) / 800 + rgb_data_0[2];
-		extrapolated_value[2][0] = 0x95;
-		extrapolated_value[2][1] = rgb_data_2[0] >> 8;
-		extrapolated_value[2][2] = ((rgb_data_2[1] & 0xF00) >> 4) | ((rgb_data_2[2] & 0xF00) >> 8);
-		extrapolated_value[2][3] = rgb_data_2[0] & 0xFF;
-		extrapolated_value[2][4] = rgb_data_2[1] & 0xFF;
-		extrapolated_value[2][5] = rgb_data_2[2] & 0xFF;
-		if (!extrapolated_value[2][1] && !extrapolated_value[2][2] && !extrapolated_value[2][3]
-				&& !extrapolated_value[2][4] && !extrapolated_value[2][5]) {
-			OFP_ERR("the extrapolated_value[2] are incorrect\n");
-			rc = -EINVAL;
-			goto error;
-		}
-
-		rgb_data_2[0] = (247 * 110 - 24700) * (rgb_data_1[0] - rgb_data_0[0]) / 800 + rgb_data_0[0];
-		rgb_data_2[1] = (247 * 110 - 24700) * (rgb_data_1[1] - rgb_data_0[1]) / 800 + rgb_data_0[1];
-		rgb_data_2[2] = (247 * 110 - 24700) * (rgb_data_1[2] - rgb_data_0[2]) / 800 + rgb_data_0[2];
-		extrapolated_value[3][0] = 0x96;
-		extrapolated_value[3][1] = rgb_data_2[0] >> 8;
-		extrapolated_value[3][2] = ((rgb_data_2[1] & 0xF00) >> 4) | ((rgb_data_2[2] & 0xF00) >> 8);
-		extrapolated_value[3][3] = rgb_data_2[0] & 0xFF;
-		extrapolated_value[3][4] = rgb_data_2[1] & 0xFF;
-		extrapolated_value[3][5] = rgb_data_2[2] & 0xFF;
-		if (!extrapolated_value[3][1] && !extrapolated_value[3][2] && !extrapolated_value[3][3]
-				&& !extrapolated_value[3][4] && !extrapolated_value[3][5]) {
-			OFP_ERR("the extrapolated_value[3] are incorrect\n");
-			rc = -EINVAL;
-			goto error;
-		}
-
-		rgb_data_2[0] = (255 * 110 - 24700) * (rgb_data_1[0] - rgb_data_0[0]) / 800 + rgb_data_0[0];
-		rgb_data_2[1] = (255 * 110 - 24700) * (rgb_data_1[1] - rgb_data_0[1]) / 800 + rgb_data_0[1];
-		rgb_data_2[2] = (255 * 110 - 24700) * (rgb_data_1[2] - rgb_data_0[2]) / 800 + rgb_data_0[2];
-		extrapolated_value[4][0] = 0x97;
-		extrapolated_value[4][1] = rgb_data_2[0] >> 8;
-		extrapolated_value[4][2] = ((rgb_data_2[1] & 0xF00) >> 4) | ((rgb_data_2[2] & 0xF00) >> 8);
-		extrapolated_value[4][3] = rgb_data_2[0] & 0xFF;
-		extrapolated_value[4][4] = rgb_data_2[1] & 0xFF;
-		extrapolated_value[4][5] = rgb_data_2[2] & 0xFF;
-		if (!extrapolated_value[4][1] && !extrapolated_value[4][2] && !extrapolated_value[4][3]
-				&& !extrapolated_value[4][4] && !extrapolated_value[4][5]) {
-			OFP_ERR("the extrapolated_value[4] are incorrect\n");
-			rc = -EINVAL;
-			goto error;
-		}
+		memcpy(extrapolated_value, tmp_extrapolated, sizeof(extrapolated_value));
 
 		for (i = 0; i < 5; i++) {
 			for (j = 0; j < 6; j++) {
@@ -2255,16 +2208,17 @@ static int oplus_ofp_lhbm_pressed_icon_grayscale_update(void *dsi_panel, unsigne
 	bool need_to_update_grayscale = false;
 	static bool last_pwm_state = false;
 	unsigned char *tx_buf = NULL;
-	unsigned char tx_buf_0[7] = {0xC2, 0xFE, 0xFE, 0xDD, 0x61, 0x00, 0x62};
-	unsigned char tx_buf_1[7] = {0xC2, 0xF9, 0xF9, 0xDA, 0x61, 0x00, 0x62};
-	unsigned char tx_buf_2[7] = {0xC2, 0xF5, 0xF5, 0xD6, 0x61, 0x00, 0x62};
-	unsigned char tx_buf_3[7] = {0xC2, 0xEF, 0xEF, 0xDA, 0x61, 0x00, 0x62};
-	unsigned char tx_buf_4[7] = {0xC2, 0xE9, 0xE9, 0xD4, 0x61, 0x00, 0x62};
-	unsigned char tx_buf_5[7] = {0xC2, 0xFA, 0xFA, 0xD9, 0x61, 0x00, 0x62};
-	unsigned char tx_buf_6[7] = {0xC2, 0xF4, 0xF4, 0xD2, 0x61, 0x00, 0x62};
-	unsigned char tx_buf_7[7] = {0xC2, 0xF0, 0xF0, 0xD6, 0x61, 0x00, 0x62};
-	unsigned char tx_buf_8[7] = {0xC2, 0xEA, 0xEA, 0xD2, 0x61, 0x00, 0x62};
-	unsigned char tx_buf_9[7] = {0xC2, 0xE5, 0xE5, 0xCE, 0x61, 0x00, 0x62};
+	const unsigned char *selected_buf = NULL;
+	static const unsigned char tx_buf_0[7] = {0xC2, 0xFE, 0xFE, 0xDD, 0x61, 0x00, 0x62};
+	static const unsigned char tx_buf_1[7] = {0xC2, 0xF9, 0xF9, 0xDA, 0x61, 0x00, 0x62};
+	static const unsigned char tx_buf_2[7] = {0xC2, 0xF5, 0xF5, 0xD6, 0x61, 0x00, 0x62};
+	static const unsigned char tx_buf_3[7] = {0xC2, 0xEF, 0xEF, 0xDA, 0x61, 0x00, 0x62};
+	static const unsigned char tx_buf_4[7] = {0xC2, 0xE9, 0xE9, 0xD4, 0x61, 0x00, 0x62};
+	static const unsigned char tx_buf_5[7] = {0xC2, 0xFA, 0xFA, 0xD9, 0x61, 0x00, 0x62};
+	static const unsigned char tx_buf_6[7] = {0xC2, 0xF4, 0xF4, 0xD2, 0x61, 0x00, 0x62};
+	static const unsigned char tx_buf_7[7] = {0xC2, 0xF0, 0xF0, 0xD6, 0x61, 0x00, 0x62};
+	static const unsigned char tx_buf_8[7] = {0xC2, 0xEA, 0xEA, 0xD2, 0x61, 0x00, 0x62};
+	static const unsigned char tx_buf_9[7] = {0xC2, 0xE5, 0xE5, 0xCE, 0x61, 0x00, 0x62};
 	int rc = 0;
 	unsigned int lcm_cmd_count = 0;
 	struct dsi_panel *panel = dsi_panel;
@@ -2305,55 +2259,61 @@ static int oplus_ofp_lhbm_pressed_icon_grayscale_update(void *dsi_panel, unsigne
 	} else if (!oplus_panel_pwm_onepulse_is_enabled(panel)) {
 		if (((oplus_last_backlight == 0x0000) || (oplus_last_backlight > 0x0700) || pwm_is_changing)
 				&& ((bl_level > 0x0000) && (bl_level <= 0x0700))) {
-			cmds[1].msg.tx_buf = (const void *)tx_buf_0;
+			selected_buf = tx_buf_0;
 			need_to_update_grayscale = true;
 		} else if (((oplus_last_backlight <= 0x0700) || (oplus_last_backlight > 0x08F0) || pwm_is_changing)
 						&& ((bl_level > 0x0700) && (bl_level <= 0x08F0))) {
-			cmds[1].msg.tx_buf = (const void *)tx_buf_1;
+			selected_buf = tx_buf_1;
 			need_to_update_grayscale = true;
 		} else if (((oplus_last_backlight <= 0x08F0) || (oplus_last_backlight > 0x0A88) || pwm_is_changing)
 						&& ((bl_level > 0x08F0) && (bl_level <= 0x0A88))) {
-			cmds[1].msg.tx_buf = (const void *)tx_buf_2;
+			selected_buf = tx_buf_2;
 			need_to_update_grayscale = true;
 		} else if (((oplus_last_backlight <= 0x0A88) || (oplus_last_backlight > 0x0C00) || pwm_is_changing)
 						&& ((bl_level > 0x0A88) && (bl_level <= 0x0C00))) {
-			cmds[1].msg.tx_buf = (const void *)tx_buf_3;
+			selected_buf = tx_buf_3;
 			need_to_update_grayscale = true;
 		} else if (((oplus_last_backlight <= 0x0C00) || (oplus_last_backlight > 0x0DBB) || pwm_is_changing)
 						&& ((bl_level > 0x0C00) && (bl_level <= 0x0DBB))) {
-			cmds[1].msg.tx_buf = (const void *)tx_buf_4;
+			selected_buf = tx_buf_4;
 			need_to_update_grayscale = true;
 		}
 	} else {
 		if (((oplus_last_backlight == 0x0000) || (oplus_last_backlight > 0x0700) || pwm_is_changing)
 				&& ((bl_level > 0x0000) && (bl_level <= 0x0700))) {
-			cmds[1].msg.tx_buf = (const void *)tx_buf_5;
+			selected_buf = tx_buf_5;
 			need_to_update_grayscale = true;
 		} else if (((oplus_last_backlight <= 0x0700) || (oplus_last_backlight > 0x08F0) || pwm_is_changing)
 						&& ((bl_level > 0x0700) && (bl_level <= 0x08F0))) {
-			cmds[1].msg.tx_buf = (const void *)tx_buf_6;
+			selected_buf = tx_buf_6;
 			need_to_update_grayscale = true;
 		} else if (((oplus_last_backlight <= 0x08F0) || (oplus_last_backlight > 0x0A88) || pwm_is_changing)
 						&& ((bl_level > 0x08F0) && (bl_level <= 0x0A88))) {
-			cmds[1].msg.tx_buf = (const void *)tx_buf_7;
+			selected_buf = tx_buf_7;
 			need_to_update_grayscale = true;
 		} else if (((oplus_last_backlight <= 0x0A88) || (oplus_last_backlight > 0x0C00) || pwm_is_changing)
 						&& ((bl_level > 0x0A88) && (bl_level <= 0x0C00))) {
-			cmds[1].msg.tx_buf = (const void *)tx_buf_8;
+			selected_buf = tx_buf_8;
 			need_to_update_grayscale = true;
 		} else if (((oplus_last_backlight <= 0x0C00) || (oplus_last_backlight > 0x0DBB) || pwm_is_changing)
 						&& ((bl_level > 0x0C00) && (bl_level <= 0x0DBB))) {
-			cmds[1].msg.tx_buf = (const void *)tx_buf_9;
+			selected_buf = tx_buf_9;
 			need_to_update_grayscale = true;
 		}
 	}
 
-	if (need_to_update_grayscale) {
+	if (need_to_update_grayscale && selected_buf) {
 		tx_buf = (unsigned char *)cmds[1].msg.tx_buf;
-		OFP_INFO("lhbm pressed icon grayscale:0x%02X, 0x%02X, 0x%02X\n", tx_buf[1],  tx_buf[2],  tx_buf[3]);
-		rc = oplus_ofp_panel_cmd_set_nolock(dsi_panel, DSI_CMD_LHBM_PRESSED_ICON_GRAYSCALE);
-		if (rc) {
-			OFP_ERR("[%s] failed to send DSI_CMD_LHBM_PRESSED_ICON_GRAYSCALE cmds, rc=%d\n", panel->name, rc);
+		if (!tx_buf) {
+			OFP_ERR("Invalid tx_buf param\n");
+			rc = -EINVAL;
+		} else {
+			memcpy(tx_buf, selected_buf, 7);
+			OFP_INFO("lhbm pressed icon grayscale:0x%02X, 0x%02X, 0x%02X\n", tx_buf[1], tx_buf[2], tx_buf[3]);
+			rc = oplus_ofp_panel_cmd_set_nolock(dsi_panel, DSI_CMD_LHBM_PRESSED_ICON_GRAYSCALE);
+			if (rc) {
+				OFP_ERR("[%s] failed to send DSI_CMD_LHBM_PRESSED_ICON_GRAYSCALE cmds, rc=%d\n", panel->name, rc);
+			}
 		}
 	}
 
