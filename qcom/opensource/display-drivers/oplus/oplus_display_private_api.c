@@ -206,7 +206,7 @@ int dsi_panel_read_panel_reg(struct dsi_display_ctrl *ctrl,
 	}
 
 	if (!dsi_ctrl_validate_host_state(ctrl->ctrl)) {
-		return 1;
+		return -EINVAL;
 	}
 
 	/* acquire panel_lock to make sure no commands are in progress */
@@ -233,19 +233,38 @@ int dsi_panel_read_panel_reg(struct dsi_display_ctrl *ctrl,
 	cmdsreq.ctrl_flags = DSI_CTRL_CMD_READ;
 
 	dsi_display_set_cmd_tx_ctrl_flags(display, &cmdsreq);
-	rc = dsi_ctrl_transfer_prepare(ctrl->ctrl, cmdsreq.ctrl_flags);
-	if (rc) {
-		LCD_ERR("prepare for rx cmd transfer failed rc=%d\n", rc);
-		goto error;
+#if defined(CONFIG_PXLW_IRIS)
+	if (iris_is_chip_supported() && iris_is_pt_mode(panel)) {
+		struct dsi_panel_cmd_set cmdset;
+
+		memset(&cmdset, 0x00, sizeof(cmdset));
+		cmdset.state = (cmdsreq.msg.flags & MIPI_DSI_MSG_USE_LPM) ?
+				DSI_CMD_SET_STATE_LP : DSI_CMD_SET_STATE_HS;
+		cmdset.count = 1;
+		cmdset.cmds = &cmdsreq;
+		rc = iris_pt_send_panel_cmd(panel, &cmdset);
+		if (rc < 0)
+			LCD_ERR("iris_pt_send_panel_cmd read failed, rc=%d\n", rc);
+		else
+			rc = len;
+	} else {
+#endif
+		rc = dsi_ctrl_transfer_prepare(ctrl->ctrl, cmdsreq.ctrl_flags);
+		if (rc) {
+			LCD_ERR("prepare for rx cmd transfer failed rc=%d\n", rc);
+			goto error;
+		}
+
+		rc = dsi_ctrl_cmd_transfer(ctrl->ctrl, &cmdsreq);
+
+		if (rc < 0) {
+			LCD_ERR("rx cmd transfer failed, rc=%d\n", rc);
+		}
+
+		dsi_ctrl_transfer_unprepare(ctrl->ctrl, cmdsreq.ctrl_flags);
+#if defined(CONFIG_PXLW_IRIS)
 	}
-
-	rc = dsi_ctrl_cmd_transfer(ctrl->ctrl, &cmdsreq);
-
-	if (rc < 0) {
-		LCD_ERR("rx cmd transfer failed, rc=%d\n", rc);
-	}
-
-	dsi_ctrl_transfer_unprepare(ctrl->ctrl, cmdsreq.ctrl_flags);
+#endif
 
 error:
 	/* release panel_lock */
@@ -265,7 +284,7 @@ int dsi_panel_read_panel_gamma_reg_unlock(struct dsi_display_ctrl *ctrl,
 	}
 
 	if (!dsi_ctrl_validate_host_state(ctrl->ctrl)) {
-		return 1;
+		return -EINVAL;
 	}
 
 	memset(&cmdsreq, 0x0, sizeof(cmdsreq));
@@ -284,21 +303,41 @@ int dsi_panel_read_panel_gamma_reg_unlock(struct dsi_display_ctrl *ctrl,
 	}
 
 	dsi_display_set_cmd_tx_ctrl_flags(display, &cmdsreq);
-	rc = dsi_ctrl_transfer_prepare(ctrl->ctrl, cmdsreq.ctrl_flags);
-	if (rc) {
-		DSI_ERR("prepare for rx cmd transfer failed rc=%d\n", rc);
-		goto error;
+#if defined(CONFIG_PXLW_IRIS)
+	if (iris_is_chip_supported() && iris_is_pt_mode(panel)) {
+		struct dsi_panel_cmd_set cmdset;
+
+		memset(&cmdset, 0x00, sizeof(cmdset));
+		cmdset.state = (cmdsreq.msg.flags & MIPI_DSI_MSG_USE_LPM) ?
+				DSI_CMD_SET_STATE_LP : DSI_CMD_SET_STATE_HS;
+		cmdset.count = 1;
+		cmdset.cmds = &cmdsreq;
+		rc = iris_pt_send_panel_cmd(panel, &cmdset);
+		if (rc < 0)
+			pr_err("%s, iris_pt_send_panel_cmd read failed rc=%d\n",
+					__func__, rc);
+		else
+			rc = len;
+	} else {
+#endif
+		rc = dsi_ctrl_transfer_prepare(ctrl->ctrl, cmdsreq.ctrl_flags);
+		if (rc) {
+			DSI_ERR("prepare for rx cmd transfer failed rc=%d\n", rc);
+			goto error;
+		}
+
+		rc = dsi_ctrl_cmd_transfer(ctrl->ctrl, &cmdsreq);
+
+		if (rc < 0) {
+			pr_err("%s, dsi_display_read_panel_reg rx cmd transfer failed rc=%d\n",
+					__func__,
+					rc);
+		}
+
+		dsi_ctrl_transfer_unprepare(ctrl->ctrl, cmdsreq.ctrl_flags);
+#if defined(CONFIG_PXLW_IRIS)
 	}
-
-	rc = dsi_ctrl_cmd_transfer(ctrl->ctrl, &cmdsreq);
-
-	if (rc < 0) {
-		pr_err("%s, dsi_display_read_panel_reg rx cmd transfer failed rc=%d\n",
-				__func__,
-				rc);
-	}
-
-	dsi_ctrl_transfer_unprepare(ctrl->ctrl, cmdsreq.ctrl_flags);
+#endif
 
 error:
 	return rc;
@@ -316,7 +355,7 @@ int dsi_panel_read_panel_reg_unlock(struct dsi_display_ctrl *ctrl,
 	}
 
 	if (!dsi_ctrl_validate_host_state(ctrl->ctrl)) {
-		return 1;
+		return -EINVAL;
 	}
 
 	if (!dsi_panel_initialized(panel)) {
@@ -340,21 +379,41 @@ int dsi_panel_read_panel_reg_unlock(struct dsi_display_ctrl *ctrl,
 	}
 
 	dsi_display_set_cmd_tx_ctrl_flags(display, &cmdsreq);
-	rc = dsi_ctrl_transfer_prepare(ctrl->ctrl, cmdsreq.ctrl_flags);
-	if (rc) {
-		DSI_ERR("prepare for rx cmd transfer failed rc=%d\n", rc);
-		goto error;
+#if defined(CONFIG_PXLW_IRIS)
+	if (iris_is_chip_supported() && iris_is_pt_mode(panel)) {
+		struct dsi_panel_cmd_set cmdset;
+
+		memset(&cmdset, 0x00, sizeof(cmdset));
+		cmdset.state = (cmdsreq.msg.flags & MIPI_DSI_MSG_USE_LPM) ?
+				DSI_CMD_SET_STATE_LP : DSI_CMD_SET_STATE_HS;
+		cmdset.count = 1;
+		cmdset.cmds = &cmdsreq;
+		rc = iris_pt_send_panel_cmd(panel, &cmdset);
+		if (rc < 0)
+			pr_err("%s, iris_pt_send_panel_cmd read failed rc=%d\n",
+					__func__, rc);
+		else
+			rc = len;
+	} else {
+#endif
+		rc = dsi_ctrl_transfer_prepare(ctrl->ctrl, cmdsreq.ctrl_flags);
+		if (rc) {
+			DSI_ERR("prepare for rx cmd transfer failed rc=%d\n", rc);
+			goto error;
+		}
+
+		rc = dsi_ctrl_cmd_transfer(ctrl->ctrl, &cmdsreq);
+
+		if (rc < 0) {
+			pr_err("%s, dsi_display_read_panel_reg rx cmd transfer failed rc=%d\n",
+					__func__,
+					rc);
+		}
+
+		dsi_ctrl_transfer_unprepare(ctrl->ctrl, cmdsreq.ctrl_flags);
+#if defined(CONFIG_PXLW_IRIS)
 	}
-
-	rc = dsi_ctrl_cmd_transfer(ctrl->ctrl, &cmdsreq);
-
-	if (rc < 0) {
-		pr_err("%s, dsi_display_read_panel_reg rx cmd transfer failed rc=%d\n",
-				__func__,
-				rc);
-	}
-
-	dsi_ctrl_transfer_unprepare(ctrl->ctrl, cmdsreq.ctrl_flags);
+#endif
 
 error:
 	return rc;
@@ -397,9 +456,11 @@ int dsi_display_read_panel_reg(struct dsi_display *display, u8 cmd, void *data,
 		size_t len)
 {
 	int rc = 0;
+	int read_rc = 0;
+	int clk_rc = 0;
 	struct dsi_display_ctrl *m_ctrl;
 
-	if (!display || !display->panel || data == NULL) {
+	if (!display || !display->panel || data == NULL || len == 0) {
 		LCD_ERR("Invalid params\n");
 		return -EINVAL;
 	}
@@ -421,6 +482,7 @@ int dsi_display_read_panel_reg(struct dsi_display *display, u8 cmd, void *data,
 	/* if (is_set_seed && (get_oplus_display_power_status() != OPLUS_DISPLAY_POWER_ON)) { */
 	if (display->panel->power_mode == SDE_MODE_DPMS_OFF) {
 		pr_err("%s:panel off\n", __func__);
+		rc = -EINVAL;
 		goto done;
 	}
 	m_ctrl = &display->ctrl[display->cmd_master_idx];
@@ -447,17 +509,22 @@ int dsi_display_read_panel_reg(struct dsi_display *display, u8 cmd, void *data,
 	dsi_display_clk_ctrl(display->dsi_clk_handle,
 			DSI_ALL_CLKS, DSI_CLK_ON);
 
-	rc = dsi_panel_read_panel_reg(m_ctrl, display->panel, cmd, data, len);
+	read_rc = dsi_panel_read_panel_reg(m_ctrl, display->panel, cmd, data, len);
 
-	if (rc < 0) {
-		LCD_ERR("[%s] failed to read panel register, rc=%d,cmd=%d\n",
+	if (read_rc < (int)len) {
+		LCD_ERR("[%s] failed to read panel register, rc=%d, cmd=0x%02x, len=%zu\n",
 				display->name,
-				rc,
-				cmd);
+				read_rc,
+				cmd,
+				len);
+		rc = (read_rc < 0) ? read_rc : -EIO;
 	}
 
-	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+	clk_rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
 			DSI_ALL_CLKS, DSI_CLK_OFF);
+	if (clk_rc && !rc) {
+		rc = clk_rc;
+	}
 
 	if (display->panel->panel_mode != DSI_OP_VIDEO_MODE) {
 		dsi_display_cmd_engine_disable(display);
