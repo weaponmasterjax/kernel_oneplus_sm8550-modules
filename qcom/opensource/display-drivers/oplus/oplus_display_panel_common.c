@@ -2962,7 +2962,7 @@ void oplus_save_te_timestamp(struct sde_connector *c_conn, ktime_t timestamp)
 	struct dsi_display *display = c_conn->display;
 	if (!display || !display->panel)
 		return;
-	display->panel->te_timestamp = timestamp;
+	WRITE_ONCE(display->panel->te_timestamp, timestamp);
 }
 
 void oplus_set_pwm_switch_cmd_te_flag(struct sde_connector *c_conn)
@@ -2980,7 +2980,10 @@ void oplus_need_to_sync_te(struct dsi_panel *panel)
 	s64 us_per_frame;
 	u32 vsync_width;
 	ktime_t last_te_timestamp;
-	int delay;
+	s64 elapsed;
+	s64 phase;
+	s64 delay;
+	const s64 te_debounce_us = 2500;
 
 	if (panel->power_mode != SDE_MODE_DPMS_ON || !panel->panel_initialized) {
 		LCD_INFO("display panel in off status\n");
@@ -2989,13 +2992,27 @@ void oplus_need_to_sync_te(struct dsi_panel *panel)
 
 	us_per_frame = panel->cur_mode->priv_info->vsync_period;
 	vsync_width = panel->cur_mode->priv_info->vsync_width;
-	last_te_timestamp = panel->te_timestamp;
+	if (us_per_frame <= 0)
+		return;
 
 	SDE_ATRACE_BEGIN("oplus_need_to_sync_te");
-	delay = vsync_width - (ktime_to_us(ktime_sub(ktime_get(), last_te_timestamp)) % us_per_frame);
-	if (delay > 0) {
-		SDE_EVT32(us_per_frame, last_te_timestamp, delay);
-		usleep_range(delay, delay + 100);
+	last_te_timestamp = READ_ONCE(panel->te_timestamp);
+	elapsed = ktime_to_us(ktime_sub(ktime_get(), last_te_timestamp));
+	if (last_te_timestamp && elapsed >= 0) {
+		phase = elapsed % us_per_frame;
+		if (us_per_frame > te_debounce_us &&
+			phase > us_per_frame - te_debounce_us) {
+			oplus_sde_early_wakeup(panel);
+			oplus_wait_for_vsync(panel);
+			last_te_timestamp = READ_ONCE(panel->te_timestamp);
+			elapsed = ktime_to_us(ktime_sub(ktime_get(), last_te_timestamp));
+			phase = (last_te_timestamp && elapsed >= 0) ? (elapsed % us_per_frame) : 0;
+		}
+		delay = (s64)vsync_width - phase;
+		if (delay > 0) {
+			SDE_EVT32(us_per_frame, last_te_timestamp, delay);
+			usleep_range(delay, delay + 100);
+		}
 	}
 	SDE_ATRACE_END("oplus_need_to_sync_te");
 
