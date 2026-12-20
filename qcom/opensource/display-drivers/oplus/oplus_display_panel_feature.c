@@ -181,7 +181,7 @@ int oplus_panel_features_config(struct dsi_panel *panel)
 	LCD_INFO("oplus,directional-onepulse-switch: %s\n",
 			panel->oplus_priv.directional_onepulse_switch ? "true" : "false");
 	if (panel->oplus_priv.directional_onepulse_switch) {
-		panel->oplus_priv.pwm_sw_cmd_te_cnt = 0;
+		atomic_set(&panel->oplus_priv.pwm_sw_cmd_te_cnt, 0);
 		panel->oplus_pwm_switch_send_next_cmdq_wq = create_singlethread_workqueue("oplus_pwm_switch_send_next_cmdq_wq");
 		INIT_WORK(&panel->oplus_pwm_switch_send_next_cmdq_work, oplus_pwm_switch_send_next_cmdq_work_handler);
 	}
@@ -504,7 +504,7 @@ void oplus_panel_update_backlight(struct dsi_panel *panel,
 	}
 
 	/* need to delay 51 to the next frame of pwm switch cmd */
-	if (switch_pwm_in_pre_bl == 1 && panel->oplus_priv.pwm_sw_cmd_te_cnt > 1) {
+	if (switch_pwm_in_pre_bl == 1 && atomic_read(&panel->oplus_priv.pwm_sw_cmd_te_cnt) > 1) {
 		if (oplus_ofp_get_hbm_state()) {
 			LCD_INFO("lhbm on state, cancel delay 51 to next frame operation\n");
 		} else {

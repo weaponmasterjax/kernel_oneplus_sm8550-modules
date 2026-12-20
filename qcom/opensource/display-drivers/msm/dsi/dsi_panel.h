@@ -191,7 +191,7 @@ struct dsi_panel_oplus_privite {
 	u32 hbm_max_state;
 	bool cmdq_pack_support;
 	bool cmdq_pack_state;
-	u32 pwm_sw_cmd_te_cnt;
+	atomic_t pwm_sw_cmd_te_cnt;
 /********************************************
 	fp_type usage:
 	bit(0):lcd capacitive fingerprint(aod/fod are not supported)

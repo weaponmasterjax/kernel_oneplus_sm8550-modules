@@ -24,7 +24,7 @@ static int enable_hbm_enter_dly_on_flags = 0;
 static int enable_hbm_exit_dly_on_flags = 0;
 extern u32 oplus_last_backlight;
 static u32 pwm_switch_cmd_restore = 0;
-static u32 pwm_switch_next_cmdq = 0;
+static atomic_t pwm_switch_next_cmdq = ATOMIC_INIT(0);
 static int backlight_onepulse_normal_buf[];
 static int backlight_onepulse_max_buf[];
 extern bool is_evt_panel;
@@ -515,14 +515,14 @@ static int oplus_panel_directional_onepulse_cmd_tx(struct dsi_panel *panel,
 			|| pwm_switch_cmd == DSI_CMD_PWM_SWITCH_LOW
 			|| pwm_switch_cmd == DSI_CMD_PWM_SWITCH_1PTOHP
 			|| pwm_switch_cmd == DSI_CMD_PWM_SWITCH_HPTO1P) {
-			panel->oplus_priv.pwm_sw_cmd_te_cnt = 2;
+			atomic_set(&panel->oplus_priv.pwm_sw_cmd_te_cnt, 2);
 		}
 	}
 	return rc;
 }
 
 void oplus_panel_set_pwm_switch_next_cmdq(u32 next_cmdq) {
-	pwm_switch_next_cmdq = next_cmdq;
+	atomic_set(&pwm_switch_next_cmdq, next_cmdq);
 }
 
 extern const char *cmd_set_prop_map[];
@@ -531,6 +531,8 @@ void oplus_pwm_switch_send_next_cmdq_work_handler(struct work_struct *work)
 {
 	int rc = 0;
 	int i = 0;
+	int te_cnt;
+	u32 next_cmdq;
 	struct dsi_panel *panel = container_of(work, struct dsi_panel, oplus_pwm_switch_send_next_cmdq_work);
 
 	if (!panel) {
@@ -545,12 +547,20 @@ void oplus_pwm_switch_send_next_cmdq_work_handler(struct work_struct *work)
 		mutex_unlock(&panel->panel_lock);
 		return;
 	}
+
+	next_cmdq = atomic_xchg(&pwm_switch_next_cmdq, 0);
+	if (!next_cmdq) {
+		mutex_unlock(&panel->panel_lock);
+		return;
+	}
+
 	usleep_range(120, 120);
-	if (panel->oplus_priv.pwm_sw_cmd_te_cnt > 0 && panel->oplus_priv.pwm_sw_cmd_te_cnt <= 2) {
+	te_cnt = atomic_read(&panel->oplus_priv.pwm_sw_cmd_te_cnt);
+	if (te_cnt > 0 && te_cnt <= 2) {
 		LCD_INFO("[%s] dsi_cmd: %s block to the next 2 frames due to 2 frames cmdq\n",
 			panel->oplus_priv.vendor_name,
-			cmd_set_prop_map[pwm_switch_next_cmdq]);
-		for (i = panel->oplus_priv.pwm_sw_cmd_te_cnt; i > 0; i--) {
+			cmd_set_prop_map[next_cmdq]);
+		for (i = te_cnt; i > 0; i--) {
 			oplus_sde_early_wakeup(panel);
 			oplus_wait_for_vsync(panel);
 		}
@@ -559,14 +569,16 @@ void oplus_pwm_switch_send_next_cmdq_work_handler(struct work_struct *work)
 		} else if (panel->cur_mode->timing.refresh_rate == 120) {
 			usleep_range(1000, 1020);
 		}
-		rc = dsi_panel_tx_cmd_set(panel, pwm_switch_next_cmdq);
+		if (atomic_read(&panel->oplus_priv.pwm_sw_cmd_te_cnt) > 0)
+			atomic_set(&panel->oplus_priv.pwm_sw_cmd_te_cnt, 0);
 	}
+	rc = dsi_panel_tx_cmd_set(panel, next_cmdq);
 
 	mutex_unlock(&panel->panel_lock);
 
 	if (rc) {
-		LCD_ERR("[%s:%d]failed to send pwm_switch_next_cmdq: %s rc = %d\n",
-			panel->name, cmd_set_prop_map[pwm_switch_next_cmdq], rc);
+		LCD_ERR("[%s] failed to send pwm_switch_next_cmdq: %s rc = %d\n",
+			panel->name, cmd_set_prop_map[next_cmdq], rc);
 	}
 
 	return;

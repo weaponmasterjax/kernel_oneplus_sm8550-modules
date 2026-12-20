@@ -2972,9 +2972,7 @@ void oplus_set_pwm_switch_cmd_te_flag(struct sde_connector *c_conn)
 	if (!display || !display->panel || !display->panel->oplus_priv.directional_onepulse_switch)
 		return;
 
-	if (display->panel->oplus_priv.pwm_sw_cmd_te_cnt > 0) {
-		display->panel->oplus_priv.pwm_sw_cmd_te_cnt--;
-	}
+	atomic_add_unless(&display->panel->oplus_priv.pwm_sw_cmd_te_cnt, -1, 0);
 }
 
 void oplus_need_to_sync_te(struct dsi_panel *panel)
