@@ -11,6 +11,7 @@
 #include "oplus_bl.h"
 #include "oplus_display_panel_common.h"
 #include "dsi_display.h"
+#include "sde_crtc.h"
 #include "sde_trace.h"
 #include "sde_encoder_phys.h"
 
@@ -2075,6 +2076,8 @@ int oplus_adfr_status_reset(void *dsi_panel)
 
 	h_skew = panel->cur_mode->timing.h_skew;
 	refresh_rate = panel->cur_mode->timing.refresh_rate;
+	p_oplus_adfr_params->idle_mode = OPLUS_ADFR_IDLE_OFF;
+	OPLUS_ADFR_TRACE_INT("oplus_adfr_idle_mode", p_oplus_adfr_params->idle_mode);
 
 	if ((h_skew == STANDARD_ADFR) || (h_skew == STANDARD_MFR)) {
 		p_oplus_adfr_params->auto_mode = OPLUS_ADFR_AUTO_OFF;
@@ -3510,13 +3513,37 @@ int oplus_adfr_aod_fod_mux_vsync_switch(void *dsi_panel, bool force_te_vsync)
 }
 
 /* -------------------- idle mode -------------------- */
+#define OPLUS_ADFR_IDLE_TE_DEBOUNCE_US 2500
+
+static ktime_t oplus_adfr_read_last_te_timestamp(struct sde_encoder_phys_cmd *cmd_enc)
+{
+	unsigned long flags = 0;
+	ktime_t ts = 0;
+	struct sde_encoder_phys_cmd_te_timestamp *te_timestamp = NULL;
+
+	if (!cmd_enc || !cmd_enc->base.enc_spinlock)
+		return 0;
+
+	spin_lock_irqsave(cmd_enc->base.enc_spinlock, flags);
+	if (!list_empty(&cmd_enc->te_timestamp_list)) {
+		te_timestamp = list_last_entry(&cmd_enc->te_timestamp_list,
+				struct sde_encoder_phys_cmd_te_timestamp, list);
+		ts = te_timestamp->timestamp;
+	}
+	spin_unlock_irqrestore(cmd_enc->base.enc_spinlock, flags);
+
+	return ts;
+}
+
 static int oplus_adfr_idle_mode_min_fps_delay(void *sde_encoder_phys_cmd)
 {
+	int wait_rc = 0;
 	s64 delay = 0;
+	s64 elapsed = 0;
+	s64 phase = 0;
 	s64 us_per_frame = 0;
 	ktime_t last_te_timestamp = 0;
 	struct sde_encoder_phys_cmd *cmd_enc = sde_encoder_phys_cmd;
-	struct sde_encoder_phys_cmd_te_timestamp *te_timestamp = NULL;
 
 	ADFR_DEBUG("start\n");
 
@@ -3529,17 +3556,45 @@ static int oplus_adfr_idle_mode_min_fps_delay(void *sde_encoder_phys_cmd)
 
 	/* for tp vysnc shift issue */
 	us_per_frame = 1000000 / 60;
-	te_timestamp = list_last_entry(&cmd_enc->te_timestamp_list, struct sde_encoder_phys_cmd_te_timestamp, list);
-	last_te_timestamp = te_timestamp->timestamp;
+	last_te_timestamp = oplus_adfr_read_last_te_timestamp(cmd_enc);
+	elapsed = last_te_timestamp ? ktime_to_us(ktime_sub(ktime_get(), last_te_timestamp)) : -1;
 
-	delay = (us_per_frame >> 1) - (ktime_to_us(ktime_sub(ktime_get(), last_te_timestamp)) % us_per_frame);
-	ADFR_DEBUG("time interval since the last rd_ptr is %lu\n", ktime_to_us(ktime_sub(ktime_get(), last_te_timestamp)));
+	/*
+	 * Refresh TE timestamp via vblank wait if it went stale during MIPI idle
+	 * or if we are too close to the next TE edge to safely transmit min-fps cmds.
+	 * Guard enable_state and INTR_IDX_RDPTR registration so wait_for_vblank()
+	 * never leaks pending_vblank_cnt when the IRQ is disabled.
+	 */
+	if (elapsed < 0 || elapsed > us_per_frame * 2
+			|| (elapsed % us_per_frame) > (us_per_frame - OPLUS_ADFR_IDLE_TE_DEBOUNCE_US)) {
+		if (cmd_enc->base.ops.wait_for_vblank
+				&& cmd_enc->base.enable_state != SDE_ENC_DISABLED
+				&& cmd_enc->base.irq[INTR_IDX_RDPTR].irq_idx >= 0) {
+			wait_rc = cmd_enc->base.ops.wait_for_vblank(&cmd_enc->base);
+			if (!wait_rc) {
+				last_te_timestamp = oplus_adfr_read_last_te_timestamp(cmd_enc);
+				elapsed = last_te_timestamp ?
+						ktime_to_us(ktime_sub(ktime_get(), last_te_timestamp)) : -1;
+			} else {
+				ADFR_WARN("wait_for_vblank failed before idle min fps delay, rc=%d\n", wait_rc);
+				elapsed = -1;
+			}
+		} else {
+			elapsed = -1;
+		}
+	}
 
-	if (delay > 0) {
-		/* make sure to send min fps in the next 8.3ms period */
-		delay = delay + 1000;
-		usleep_range(delay, delay + 100);
-		ADFR_DEBUG("delay %lu us for idle min fps setting\n", delay);
+	if (elapsed >= 0 && elapsed <= us_per_frame * 2) {
+		phase = elapsed % us_per_frame;
+		delay = (us_per_frame >> 1) - phase;
+		ADFR_DEBUG("time interval since the last rd_ptr is %lld\n", elapsed);
+
+		if (delay > 0) {
+			/* make sure to send min fps in the next 8.3ms period */
+			delay = delay + 1000;
+			usleep_range(delay, delay + 100);
+			ADFR_DEBUG("delay %lld us for idle min fps setting\n", delay);
+		}
 	}
 
 	OPLUS_ADFR_TRACE_END("oplus_adfr_idle_mode_min_fps_delay");
@@ -3560,20 +3615,16 @@ int oplus_adfr_idle_mode_handle(void *sde_encoder_virt, bool enter_idle)
 	struct sde_encoder_virt *sde_enc = sde_encoder_virt;
 	struct sde_encoder_phys_cmd *cmd_enc = NULL;
 	struct sde_connector *c_conn = NULL;
+	struct drm_crtc_state *crtc_state = NULL;
+	struct sde_crtc_state *cstate = NULL;
 	struct dsi_display *display = NULL;
 	struct dsi_display_mode_priv_info *priv_info = NULL;
 	struct oplus_adfr_params *p_oplus_adfr_params = NULL;
 
 	ADFR_DEBUG("start\n");
 
-	if (!sde_enc || !sde_enc->phys_encs[0] || !sde_enc->cur_master || !sde_enc->cur_master->connector) {
+	if (!sde_enc || !sde_enc->cur_master || !sde_enc->cur_master->connector) {
 		ADFR_ERR("invalid sde_enc params\n");
-		return -EINVAL;
-	}
-
-	cmd_enc = to_sde_encoder_phys_cmd(sde_enc->phys_encs[0]);
-	if (!cmd_enc) {
-		ADFR_ERR("invalid cmd_enc param\n");
 		return -EINVAL;
 	}
 
@@ -3586,6 +3637,17 @@ int oplus_adfr_idle_mode_handle(void *sde_encoder_virt, bool enter_idle)
 	if (c_conn->connector_type != DRM_MODE_CONNECTOR_DSI) {
 		ADFR_DEBUG("not in dsi mode, should not handle idle mode\n");
 		return 0;
+	}
+
+	if (sde_encoder_get_intf_mode(&sde_enc->base) != INTF_MODE_CMD) {
+		ADFR_DEBUG("not in cmd mode, should not handle idle mode\n");
+		return 0;
+	}
+
+	cmd_enc = to_sde_encoder_phys_cmd(sde_enc->cur_master);
+	if (!cmd_enc) {
+		ADFR_ERR("invalid cmd_enc param\n");
+		return -EINVAL;
 	}
 
 	display = c_conn->display;
@@ -3658,6 +3720,10 @@ int oplus_adfr_idle_mode_handle(void *sde_encoder_virt, bool enter_idle)
 	refresh_rate = display->panel->cur_mode->timing.refresh_rate;
 
 	if (enter_idle) {
+		if (p_oplus_adfr_params->idle_mode == OPLUS_ADFR_IDLE_ON) {
+			ADFR_DEBUG("already in idle mode, skip duplicate min fps update\n");
+			goto end;
+		}
 		if (h_skew == STANDARD_ADFR || h_skew == STANDARD_MFR) {
 			/* enter idle mode if auto mode is off and min fps is less than idle_off_min_fps */
 			if ((p_oplus_adfr_params->auto_mode == OPLUS_ADFR_AUTO_OFF)
@@ -3693,6 +3759,17 @@ int oplus_adfr_idle_mode_handle(void *sde_encoder_virt, bool enter_idle)
 	} else {
 		/* exit idle mode */
 		if (p_oplus_adfr_params->idle_mode == OPLUS_ADFR_IDLE_ON) {
+			if (sde_enc->crtc) {
+				crtc_state = READ_ONCE(sde_enc->crtc->state);
+				if (crtc_state) {
+					cstate = to_sde_crtc_state(crtc_state);
+					if (cstate->cwb_only_commit) {
+						ADFR_DEBUG("keep idle mode during cwb-only kickoff\n");
+						goto end;
+					}
+				}
+			}
+
 			if (p_oplus_adfr_params->sa_min_fps < idle_off_min_fps) {
 				/* for tp vysnc shift issue */
 				if (refresh_rate == 60) {
@@ -3716,6 +3793,7 @@ int oplus_adfr_idle_mode_handle(void *sde_encoder_virt, bool enter_idle)
 		}
 	}
 
+end:
 	OPLUS_ADFR_TRACE_END("oplus_adfr_idle_mode_handle");
 
 	ADFR_DEBUG("end\n");

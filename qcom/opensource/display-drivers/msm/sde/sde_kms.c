@@ -3322,6 +3322,121 @@ static int sde_kms_check_cwb_concurreny(struct msm_kms *kms,
 	return 0;
 }
 
+static void sde_kms_mark_cwb_only_commit(struct drm_atomic_state *state)
+{
+	struct drm_crtc *crtc;
+	struct drm_crtc_state *old_crtc_state, *new_crtc_state;
+	struct drm_connector *conn;
+	struct drm_connector_state *old_conn_state, *new_conn_state;
+	struct drm_plane *plane;
+	struct drm_plane_state *old_plane_state, *new_plane_state;
+	struct sde_crtc_state *old_cstate, *new_cstate;
+	struct sde_plane_state *old_pstate, *new_pstate;
+	int i, j;
+
+	if (!state)
+		return;
+
+	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state, i) {
+		bool cwb_involved = false;
+		bool primary_changed = false;
+		u32 changed_enc_mask;
+
+		old_cstate = to_sde_crtc_state(old_crtc_state);
+		new_cstate = to_sde_crtc_state(new_crtc_state);
+		new_cstate->cwb_only_commit = false;
+
+		if (!old_crtc_state->active || !new_crtc_state->active)
+			continue;
+
+		if (new_crtc_state->mode_changed ||
+				new_crtc_state->active_changed ||
+				new_crtc_state->color_mgmt_changed ||
+				new_crtc_state->plane_mask != old_crtc_state->plane_mask ||
+				new_cstate->cp_prop_cnt > 0 ||
+				new_cstate->noise_layer_en != old_cstate->noise_layer_en ||
+				new_cstate->num_dim_layers != old_cstate->num_dim_layers ||
+				(new_cstate->num_dim_layers &&
+				 new_cstate->num_dim_layers <= SDE_MAX_DIM_LAYERS &&
+				 memcmp(new_cstate->dim_layer, old_cstate->dim_layer,
+					new_cstate->num_dim_layers *
+					sizeof(new_cstate->dim_layer[0])) != 0) ||
+				test_bit(SDE_CRTC_NOISE_LAYER, new_cstate->dirty) ||
+				test_bit(SDE_CRTC_DIRTY_DEST_SCALER, new_cstate->dirty))
+			continue;
+
+		if (new_cstate->cwb_enc_mask ||
+				(old_cstate->cached_cwb_enc_mask &
+				 old_crtc_state->encoder_mask &
+				 ~new_crtc_state->encoder_mask))
+			cwb_involved = true;
+
+		for_each_oldnew_connector_in_state(state, conn, old_conn_state,
+				new_conn_state, j) {
+			if (old_conn_state->crtc != crtc && new_conn_state->crtc != crtc)
+				continue;
+
+			if (conn->connector_type == DRM_MODE_CONNECTOR_VIRTUAL) {
+				cwb_involved = true;
+			} else if (old_conn_state->crtc != new_conn_state->crtc) {
+				primary_changed = true;
+				break;
+			}
+		}
+
+		if (!cwb_involved || primary_changed)
+			continue;
+
+		changed_enc_mask = old_crtc_state->encoder_mask ^ new_crtc_state->encoder_mask;
+		if (changed_enc_mask &
+				~(new_cstate->cwb_enc_mask | old_cstate->cached_cwb_enc_mask))
+			continue;
+
+		for_each_oldnew_plane_in_state(state, plane, old_plane_state,
+				new_plane_state, j) {
+			if (old_plane_state->crtc != crtc && new_plane_state->crtc != crtc)
+				continue;
+
+			old_pstate = to_sde_plane_state(old_plane_state);
+			new_pstate = to_sde_plane_state(new_plane_state);
+
+			if (old_plane_state->crtc != new_plane_state->crtc ||
+					old_plane_state->fb != new_plane_state->fb ||
+					old_plane_state->src_x != new_plane_state->src_x ||
+					old_plane_state->src_y != new_plane_state->src_y ||
+					old_plane_state->src_w != new_plane_state->src_w ||
+					old_plane_state->src_h != new_plane_state->src_h ||
+					old_plane_state->crtc_x != new_plane_state->crtc_x ||
+					old_plane_state->crtc_y != new_plane_state->crtc_y ||
+					old_plane_state->crtc_w != new_plane_state->crtc_w ||
+					old_plane_state->crtc_h != new_plane_state->crtc_h ||
+					old_plane_state->rotation != new_plane_state->rotation ||
+					old_plane_state->alpha != new_plane_state->alpha ||
+					old_plane_state->zpos != new_plane_state->zpos ||
+					old_plane_state->visible != new_plane_state->visible ||
+					new_plane_state->fence != NULL ||
+					new_pstate->input_fence != NULL ||
+					new_pstate->stage != old_pstate->stage ||
+					new_pstate->rotation != old_pstate->rotation ||
+					new_pstate->const_alpha_en != old_pstate->const_alpha_en ||
+					new_pstate->multirect_index != old_pstate->multirect_index ||
+					new_pstate->multirect_mode != old_pstate->multirect_mode ||
+					sde_plane_get_property(new_pstate, PLANE_PROP_COLOR_FILL) !=
+						sde_plane_get_property(old_pstate, PLANE_PROP_COLOR_FILL) ||
+					sde_plane_get_property(new_pstate, PLANE_PROP_ALPHA) !=
+						sde_plane_get_property(old_pstate, PLANE_PROP_ALPHA) ||
+					sde_plane_get_property(new_pstate, PLANE_PROP_ZPOS) !=
+						sde_plane_get_property(old_pstate, PLANE_PROP_ZPOS)) {
+				primary_changed = true;
+				break;
+			}
+		}
+
+		if (!primary_changed)
+			new_cstate->cwb_only_commit = true;
+	}
+}
+
 static int sde_kms_atomic_check(struct msm_kms *kms,
 		struct drm_atomic_state *state)
 {
@@ -3366,6 +3481,8 @@ static int sde_kms_atomic_check(struct msm_kms *kms,
 	ret = sde_kms_check_cwb_concurreny(kms, state);
 	if (ret)
 		goto vm_clean_up;
+
+	sde_kms_mark_cwb_only_commit(state);
 
 	goto end;
 
