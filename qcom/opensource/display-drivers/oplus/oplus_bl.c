@@ -485,9 +485,19 @@ static int oplus_panel_directional_onepulse_cmd_tx(struct dsi_panel *panel,
 {
 	int rc = 0;
 	unsigned int refresh_rate = panel->cur_mode->timing.refresh_rate;
-	s64 us_per_frame = panel->cur_mode->priv_info->vsync_period;
+	unsigned int us_per_frame = panel->cur_mode->priv_info->vsync_period;
 
 	if (pwm_switch_state_last != panel->oplus_pwm_switch_state) {
+		if (!oplus_ofp_get_hbm_state()) {
+			oplus_sde_early_wakeup(panel);
+			oplus_wait_for_vsync(panel);
+			if (refresh_rate == 60 || refresh_rate == 90) {
+				usleep_range(us_per_frame / 2, (us_per_frame / 2 + 200));
+			} else if (refresh_rate == 120) {
+				usleep_range(900, 920);
+			}
+		}
+
 		if (panel->pwm_power_on == true || panel->post_power_on) {
 			panel->pwm_power_on = false;
 			panel->post_power_on = false;
@@ -498,42 +508,13 @@ static int oplus_panel_directional_onepulse_cmd_tx(struct dsi_panel *panel,
 			|| pwm_switch_cmd == DSI_CMD_PWM_SWITCH_HPTO1P) {
 			oplus_panel_directional_onepulse_lhbm_off_handle(panel, pwm_switch_state_last);
 		}
-
-		if (!oplus_ofp_get_hbm_state()) {
-			oplus_sde_early_wakeup(panel);
-			oplus_wait_for_vsync(panel);
-			if (refresh_rate == 60 || refresh_rate == 90) {
-				oplus_need_to_sync_te(panel);
-			} else if (refresh_rate == 120 && us_per_frame > 0) {
-				ktime_t last_te = READ_ONCE(panel->te_timestamp);
-				s64 elapsed = ktime_to_us(ktime_sub(ktime_get(), last_te));
-				const s64 te_debounce_us = 2000;
-				s64 phase;
-
-				if (last_te && elapsed >= 0) {
-					phase = elapsed % us_per_frame;
-					if (us_per_frame > te_debounce_us &&
-						phase > us_per_frame - te_debounce_us) {
-						oplus_sde_early_wakeup(panel);
-						oplus_wait_for_vsync(panel);
-						last_te = READ_ONCE(panel->te_timestamp);
-						elapsed = ktime_to_us(ktime_sub(ktime_get(), last_te));
-						phase = (last_te && elapsed >= 0) ? (elapsed % us_per_frame) : 0;
-					}
-					if (phase < 900)
-						usleep_range(900 - phase, 920 - phase);
-				} else {
-					usleep_range(900, 920);
-				}
-			}
-		}
 		usleep_range(120, 120);
 
 		rc = dsi_panel_tx_cmd_set(panel, pwm_switch_cmd);
-		if (!rc && (pwm_switch_cmd == DSI_CMD_PWM_SWITCH_HIGH
+		if (pwm_switch_cmd == DSI_CMD_PWM_SWITCH_HIGH
 			|| pwm_switch_cmd == DSI_CMD_PWM_SWITCH_LOW
 			|| pwm_switch_cmd == DSI_CMD_PWM_SWITCH_1PTOHP
-			|| pwm_switch_cmd == DSI_CMD_PWM_SWITCH_HPTO1P)) {
+			|| pwm_switch_cmd == DSI_CMD_PWM_SWITCH_HPTO1P) {
 			atomic_set(&panel->oplus_priv.pwm_sw_cmd_te_cnt, 2);
 		}
 	}
