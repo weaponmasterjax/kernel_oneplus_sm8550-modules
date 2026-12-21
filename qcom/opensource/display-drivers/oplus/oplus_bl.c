@@ -530,9 +530,12 @@ extern const char *cmd_set_prop_map[];
 void oplus_pwm_switch_send_next_cmdq_work_handler(struct work_struct *work)
 {
 	int rc = 0;
+	int clk_rc = 0;
 	int i = 0;
-	int te_cnt;
-	u32 next_cmdq;
+	int te_cnt = 0;
+	u32 next_cmdq = 0;
+	bool clk_enabled = false;
+	struct dsi_display *display = NULL;
 	struct dsi_panel *panel = container_of(work, struct dsi_panel, oplus_pwm_switch_send_next_cmdq_work);
 
 	if (!panel) {
@@ -540,19 +543,29 @@ void oplus_pwm_switch_send_next_cmdq_work_handler(struct work_struct *work)
 		return;
 	}
 
-	mutex_lock(&panel->panel_lock);
+	/* Always drain queued cmdq first so stale commands never leak across power-off */
+	next_cmdq = atomic_xchg(&pwm_switch_next_cmdq, 0);
+	if (!next_cmdq)
+		return;
 
-	if (panel->power_mode != SDE_MODE_DPMS_ON || !panel->panel_initialized) {
+	if (next_cmdq >= DSI_CMD_SET_MAX) {
+		LCD_ERR("[%s] invalid pwm_switch_next_cmdq: %u\n", panel->name, next_cmdq);
+		return;
+	}
+
+	display = (!strcmp(panel->type, "secondary")) ? get_sec_display() : get_main_display();
+	if (!display) {
+		LCD_ERR("[%s] invalid display for pwm_switch_next_cmdq\n", panel->name);
+		return;
+	}
+
+	mutex_lock(&panel->panel_lock);
+	if (panel->power_mode != SDE_MODE_DPMS_ON || !panel->panel_initialized || !panel->cur_mode) {
 		LCD_WARN("display panel in off status\n");
 		mutex_unlock(&panel->panel_lock);
 		return;
 	}
-
-	next_cmdq = atomic_xchg(&pwm_switch_next_cmdq, 0);
-	if (!next_cmdq) {
-		mutex_unlock(&panel->panel_lock);
-		return;
-	}
+	mutex_unlock(&panel->panel_lock);
 
 	usleep_range(120, 120);
 	te_cnt = atomic_read(&panel->oplus_priv.pwm_sw_cmd_te_cnt);
@@ -564,6 +577,13 @@ void oplus_pwm_switch_send_next_cmdq_work_handler(struct work_struct *work)
 			oplus_sde_early_wakeup(panel);
 			oplus_wait_for_vsync(panel);
 		}
+		mutex_lock(&panel->panel_lock);
+		if (panel->power_mode != SDE_MODE_DPMS_ON || !panel->panel_initialized
+				|| !panel->cur_mode || !panel->cur_mode->priv_info) {
+			LCD_WARN("display panel in off status\n");
+			mutex_unlock(&panel->panel_lock);
+			return;
+		}
 		if (panel->cur_mode->timing.refresh_rate == 60 || panel->cur_mode->timing.refresh_rate == 90) {
 			oplus_need_to_sync_te(panel);
 		} else if (panel->cur_mode->timing.refresh_rate == 120) {
@@ -571,10 +591,38 @@ void oplus_pwm_switch_send_next_cmdq_work_handler(struct work_struct *work)
 		}
 		if (atomic_read(&panel->oplus_priv.pwm_sw_cmd_te_cnt) > 0)
 			atomic_set(&panel->oplus_priv.pwm_sw_cmd_te_cnt, 0);
+		mutex_unlock(&panel->panel_lock);
 	}
-	rc = dsi_panel_tx_cmd_set(panel, next_cmdq);
 
+	oplus_sde_early_wakeup(panel);
+
+	mutex_lock(&display->display_lock);
+	if (display->config.panel_mode == DSI_OP_CMD_MODE) {
+		rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_ON);
+		if (rc) {
+			LCD_ERR("[%s] failed to enable DSI clocks, rc = %d\n", panel->name, rc);
+			mutex_unlock(&display->display_lock);
+			return;
+		}
+		clk_enabled = true;
+	}
+
+	mutex_lock(&panel->panel_lock);
+	if (panel->power_mode != SDE_MODE_DPMS_ON || !panel->panel_initialized || !panel->cur_mode) {
+		LCD_WARN("display panel in off status\n");
+	} else {
+		rc = dsi_panel_tx_cmd_set(panel, next_cmdq);
+	}
 	mutex_unlock(&panel->panel_lock);
+
+	if (clk_enabled) {
+		clk_rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_OFF);
+		if (clk_rc)
+			LCD_ERR("[%s] failed to disable DSI clocks, rc = %d\n", panel->name, clk_rc);
+	}
+	mutex_unlock(&display->display_lock);
 
 	if (rc) {
 		LCD_ERR("[%s] failed to send pwm_switch_next_cmdq: %s rc = %d\n",
